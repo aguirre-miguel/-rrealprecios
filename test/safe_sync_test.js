@@ -17,7 +17,7 @@ var APP = ['coKeys','coPick','normalizeCompanies','_editEntry','saveCustomProduc
 
 /* ---------- servidor falso (PostgREST) ---------- */
 var SERVER = { row:null, calls:[], beforeWrite:null, patchStatus:200 };
-function resp(status, body){ return { ok: status>=200&&status<300, status: status, json: function(){ return Promise.resolve(body); } }; }
+function resp(status, body, headers){ headers=headers||{}; return { ok: status>=200&&status<300, status: status, json: function(){ return Promise.resolve(body); }, headers:{ get:function(k){ return headers[String(k).toLowerCase()]||null; } } }; }
 function fakeFetch(url, opts){
   opts = opts||{}; var m = (opts.method||'GET').toUpperCase(); SERVER.calls.push(m);
   var q = {}; (url.split('?')[1]||'').split('&').forEach(function(p){ var i=p.indexOf('='); if(i>0) q[p.slice(0,i)]=decodeURIComponent(p.slice(i+1)); });
@@ -28,8 +28,8 @@ function fakeFetch(url, opts){
     if(SERVER.patchStatus!==200) return Promise.resolve(resp(SERVER.patchStatus, {message:'no'}));
     var b = JSON.parse(opts.body), cond = q.updated_at||'';
     var match = SERVER.row && (cond==='is.null' ? !SERVER.row.updated_at : cond==='eq.'+SERVER.row.updated_at);
-    if(!match) return Promise.resolve(resp(200, []));
-    SERVER.row.data=b.data; SERVER.row.updated_at=b.updated_at; return Promise.resolve(resp(200,[{id:'main'}]));
+    if(!match) return Promise.resolve(resp(200, null, {'content-range':'*/0'}));
+    SERVER.row.data=b.data; SERVER.row.updated_at=b.updated_at; return Promise.resolve(resp(200, null, {'content-range':'*/1'}));
   }
   if(m==='POST'){ var arr=JSON.parse(opts.body); SERVER.row={id:'main',data:arr[0].data,updated_at:arr[0].updated_at}; return Promise.resolve(resp(201,null)); }
   return Promise.resolve(resp(400,null));
