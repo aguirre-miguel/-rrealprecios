@@ -179,12 +179,26 @@ async function twoDevices(){
     ok(B.reloads()===1, 'B recarga solo porque cambiaron compañías (necesitan recarga), sin perder el desbloqueo (sessionStorage)');
   });
 
-  await scenario('7. Si Supabase no acepta PATCH, cae a upsert pero igual mezclado', async function(){
+  await scenario('7. Si el PATCH de conflicto falla, NO se pisa la nube con un upsert', async function(){
     var d = await twoDevices(), A=d[0], B=d[1];
     A.item('ITM012').unit='caja'; A.save(); tick(); await A.push(true); tick();
     SERVER.patchStatus=405;
+    var postsBefore=SERVER.calls.filter(function(m){return m==='POST';}).length;
     B.item('ITM014').aa=61; B.save(); tick(); await B.push(true);
-    ok(cloudEdits().ITM012.unit==='caja' && cloudEdits().ITM014.aa===61, 'ambos cambios quedan aunque PATCH falle');
+    ok(cloudEdits().ITM012.unit==='caja', 'la nube conserva el cambio de A');
+    ok(cloudEdits().ITM014.aa!==61, 'el cambio de B no se escribió a ciegas');
+    ok(SERVER.calls.filter(function(m){return m==='POST';}).length===postsBefore, 'no hubo upsert después del PATCH fallido');
+  });
+
+  await scenario('8. El historial de precios ya no se recorta a 24', async function(){
+    var d = await twoDevices(), A=d[0], B=d[1];
+    var many=[]; for(var i=0;i<30;i++) many.push({date:'2026-11-18T15:00:'+String(i).padStart(2,'0')+'.000Z', lc:2+i/100});
+    A.ls.precios_price_history_v1=JSON.stringify({ITM001:many});
+    tick(); await A.push(true); tick();
+    B.ls.precios_price_history_v1=JSON.stringify({ITM001:[{date:'2026-11-18T16:00:00.000Z', lc:9}]});
+    tick(); await B.push(true);
+    var ph=JSON.parse(cloudKey('precios_price_history_v1'));
+    ok(ph.ITM001.length>=30, 'se conservan más de 24 entradas de historial ('+ph.ITM001.length+')');
   });
 
   print('\nRESULTADO: '+pass+' ok, '+fail+' fallas');
