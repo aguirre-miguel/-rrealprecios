@@ -42,7 +42,7 @@ alter table public.app_snapshots enable row level security;
 
 grant usage on schema public to anon, authenticated;
 grant insert on public.price_history_events to anon;
-grant insert, update on public.app_snapshots to anon;
+grant insert on public.app_snapshots to anon;
 grant usage, select on sequence public.price_history_events_id_seq to anon, authenticated;
 grant select, insert, update on public.price_history_events to authenticated;
 grant select, insert, update on public.app_snapshots to authenticated;
@@ -60,16 +60,14 @@ create policy app_snapshots_anon_insert on public.app_snapshots
   for insert to anon with check (true);
 
 drop policy if exists app_snapshots_anon_update on public.app_snapshots;
-create policy app_snapshots_anon_update on public.app_snapshots
-  for update to anon using (true) with check (true);
 
 drop policy if exists app_snapshots_auth_all on public.app_snapshots;
 create policy app_snapshots_auth_all on public.app_snapshots
   for all to authenticated using (true) with check (true);
 
--- La foto diaria usa upsert. Sin SELECT, PostgREST puede rechazar el upsert
--- de anon. Si eso pasa, la app sigue funcionando: la foto queda en el navegador
--- y el historial de precios sigue dentro de app_state.
+-- anon solo puede INSERTAR la foto. No puede actualizarla ni leerla.
+-- Si la foto de ese día ya existe, el segundo insert falla y la app sigue.
+-- Tampa también debe usar insert simple, no upsert.
 -- service_role salta RLS y puede leer y escribir estas tablas.
 
 -- Tampa puede usar las mismas tablas con market = 'tampa'.

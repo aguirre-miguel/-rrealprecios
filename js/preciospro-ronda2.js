@@ -150,6 +150,7 @@
   }
 
   function seedDefaults(){
+    try{ if(localStorage.getItem(SEED_VER_KEY)==='2') return; }catch(e){}
     try{ if(typeof loadCompanies==='function') loadCompanies(); }catch(e){}
     var r=jget(RULES_KEY,null);
     r=migrateRules(r);
@@ -164,7 +165,8 @@
       var gs=vendorKey('greenside'); if(gs) pairs.push([gs,'greenside']);
       var mo=vendorKey('molino'); if(mo) pairs.push([mo,'aa']);
       pairs.forEach(function(p){
-        if(!Object.prototype.hasOwnProperty.call(DELIVERY_DAYS, p[0])){ DELIVERY_DAYS[p[0]]=daysFor(p[1]==='greenside'?'aa':p[1]); changed=true; }
+        var cur=DELIVERY_DAYS[p[0]];
+        if(!Array.isArray(cur) || !cur.length){ DELIVERY_DAYS[p[0]]=daysFor(p[1]==='greenside'?'aa':p[1]); changed=true; }
       });
       if(changed) saveDeliveryDays();
     }catch(e){}
@@ -182,7 +184,7 @@
       setPack('ITM012', 10, 'lb', {aa:{q:20,u:'lb'}, lc:{q:10,u:'lb'}, lm:{q:10,u:'lb'}, bm:{q:10,u:'lb'}});
       jset(PACK_KEY, pack);
     }catch(e){}
-    try{ localStorage.setItem(SEED_VER_KEY,'1'); }catch(e){}
+    try{ localStorage.setItem(SEED_VER_KEY,'2'); }catch(e){}
   }
 
   function packOf(item, co){
@@ -290,13 +292,16 @@
   window.analyzeOrder=function(){
     if(!orderItems.length) return;
     if(!getLocation()){ toast('⚠️ Selecciona la locación primero'); return; }
-    seedDefaults();
     var deliv=deliveryDate();
     var store=storeName();
     var byCompany={}; keys().forEach(function(k){ byCompany[k]=[]; });
     var flags=[], missing=[], assigned=[];
-    orderItems.filter(function(i){ return i.notFound; }).forEach(function(i){ missing.push({item:i, why:'no encontrado'}); });
     var noPrice=[];
+    orderItems.filter(function(i){ return i.notFound; }).forEach(function(i){
+      i._why='notfound'; i._type='notfound';
+      missing.push({item:i, why:'no encontrado'});
+      noPrice.push(i);
+    });
     var valid=orderItems.filter(function(i){ return !i.notFound; });
     valid.forEach(function(item){
       var sub=null;
@@ -305,7 +310,7 @@
         var repl=(data||[]).find(function(p){ return p && (p.id==='ITM189' || String(p.lcid||'')==='101899'); });
         if(repl){ sub={from:item.d, to:repl.d, lcid:'101899'}; item=Object.assign({}, repl, {qty:item.qty, _sub:sub}); }
       }
-      if(coVals(item).every(function(v){ return v===null; })){ noPrice.push(item); missing.push({item:item, why:'sin precio'}); return; }
+      if(coVals(item).every(function(v){ return v===null; })){ item._why='noprice'; item._type='noprice'; noPrice.push(item); missing.push({item:item, why:'sin precio'}); return; }
       var rule=ruleFor(item, store);
       var chosen='', price=null, reason='';
       var candidates=keys().filter(function(co){
@@ -332,7 +337,9 @@
         if(rule && chosen) reason=reason||'sin proveedor acordado disponible';
       }
       if(!chosen){
-        missing.push({item:item, why: rule? 'proveedor acordado no disponible ese día' : 'sin precio o agotado'});
+        item._why='novendor'; item._type='novendor';
+        noPrice.push(item);
+        missing.push({item:item, why: rule? 'proveedor acordado no disponible ese día' : 'sin proveedor disponible'});
         return;
       }
       price=item[chosen];
@@ -364,6 +371,8 @@
       var moves=[];
       assigned.forEach(function(row){
         if(row.bestCo===co) return;
+        var hard=ruleFor(row, store);
+        if(hard && hard.only) return;
         if(row[co]==null || vendorClosed(co, deliv) || isOos(row.id, co, deliv)) return;
         if(Number(row[co])<=Number(row.bestPrice)+0.001) moves.push(row);
       });
@@ -498,7 +507,7 @@
       html+='<div style="margin-top:8px"><b>'+esc(coName(co))+'</b><ul>'+by[co].map(function(x){ return '<li>'+esc(dispName(x.d))+' ×'+esc(x.qty)+'</li>'; }).join('')+'</ul></div>';
     });
     var snap=analysisFor(store);
-    var falta=(snap&&snap.missing)||[];
+    var falta=(snap && snap.deliveryDate===deliv && snap.missing)||[];
     html+='<div style="margin-top:10px"><b>Lo que falta</b>';
     if(!falta.length && !led.length) html+='<div>No hay pedido guardado ni faltantes de este análisis.</div>';
     falta.forEach(function(m){ html+='<div>□ '+esc(dispName(m.item.d))+' — '+esc(m.why)+'</div>'; });
@@ -582,8 +591,15 @@
     document.body.appendChild(ov);
   }
 
+  function keepOnlyFlags(prev, next){
+    return next.map(function(rule){
+      var old=(prev||[]).find(function(f){ return String(f.match||'').toUpperCase()===String(rule.match||'').toUpperCase() && String(f.store||'')===String(rule.store||''); });
+      if(old && old.only) rule.only=true;
+      if(String(rule.match||'').toUpperCase()==='FLANK' && String(rule.store||'').toUpperCase().indexOf('SUGAR HILL')>=0) rule.only=true;
+      return rule;
+    });
+  }
   window.openVendorRules=function(){
-    seedDefaults();
     var r=rules();
     var minInputs=keys().map(function(co){
       return '<label style="display:flex;justify-content:space-between;gap:8px;margin:4px 0;font-size:12px">'+esc(coName(co))+' mínimo $<input data-min="'+co+'" type="number" min="0" step="1" value="'+(r.mins[co]||0)+'" style="width:90px"></label>';
@@ -626,16 +642,15 @@
         var p=ln.split('='); if(p.length<2) return;
         fixed2.push({match:p[0].trim(), co:p[1].trim(), fallback:fb, store:store});
       });
-      r.fixed=fixed2; r.v=2; saveRules(r); ov.remove(); toast('✅ Reglas guardadas');
+      r.fixed=keepOnlyFlags(r.fixed, fixed2); r.v=2; saveRules(r); ov.remove(); toast('✅ Reglas guardadas');
     };
   };
 
   function boot(){
-    try{ seedDefaults(); }catch(e){}
-    setTimeout(function(){ try{ seedDefaults(); }catch(e){} }, 2800);
+    setTimeout(function(){ try{ seedDefaults(); }catch(e){} }, 3200);
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  window._ppR2={parsePackFromName:parsePackFromName, packOf:packOf, caseSaving:caseSaving, vendorClosed:vendorClosed, defaultRules:defaultRules, seedDefaults:seedDefaults, migrateRules:migrateRules, ruleFor:ruleFor, unitPrice:unitPrice, liveLedger:liveLedger};
+  window._ppR2={parsePackFromName:parsePackFromName, packOf:packOf, caseSaving:caseSaving, vendorClosed:vendorClosed, defaultRules:defaultRules, seedDefaults:seedDefaults, migrateRules:migrateRules, ruleFor:ruleFor, unitPrice:unitPrice, liveLedger:liveLedger, keepOnlyFlags:keepOnlyFlags};
 })();

@@ -91,14 +91,13 @@ ok(api2.parsePackFromName('CENTER PULL TOWEL WHITE 6/600').q===3600, '6/600 sigu
 api2.seedDefaults();
 var seeded=JSON.parse(store2.precios_vendor_rules_v1);
 ok(seeded.mins.aa===500 && seeded.mins.lc===700 && seeded.mins.lm===750 && seeded.mins.bm===0, 'mínimos por defecto AA 500, LC 700, Legendary 750, Buckhead sin mínimo');
-ok(!Object.prototype.hasOwnProperty.call(days,'lc') || days.lc.length===0, 'un día ya guardado, aunque esté vacío, no se reemplaza');
-delete days.aa;
-api2.seedDefaults();
-ok(days.aa && days.aa.join(',')==='1,2,3,4,5,6', 'si falta el día de All American, se carga lunes a sábado');
+ok(days.lc.join(',')==='1,3,5,6', 'un arreglo vacío de La Cosecha se llena con lunes, miércoles, viernes y sábado');
+ok(days.aa && days.aa.join(',')==='1,2,3,4,5,6', 'un arreglo vacío de All American se llena de lunes a sábado');
 ok(days.bm.indexOf(6)<0 && days.aa.indexOf(0)<0, 'Buckhead no entrega sábado y nadie entrega domingo');
 var pack=JSON.parse(store2.precios_pack_v1);
 ok(pack.ITM012.byCo.aa.q===20 && pack.ITM012.byCo.lc.q===10, 'camarón AA 20 lb y los demás 10 lb');
 ok(api2.vendorClosed('lm','2027-01-01')!=='', 'Legendary cerrado el 1 de enero');
+try{ delete store2.precios_ronda2_seed_v1; }catch(e){}
 store2.precios_vendor_rules_v1=JSON.stringify({v:1, mins:{aa:400}, fixed:[{match:'CUSTOM RULE', co:'lc'}]});
 store2.precios_deliverydays_v1=JSON.stringify({lc:[2]});
 days.lc=[2];
@@ -118,5 +117,16 @@ store2.precios_orders_ledger_v1=JSON.stringify([
 ]);
 var live=api2.liveLedger();
 ok(live.length===1 && live[0].id==='a', 'pedidos y entregas ignoran conflicto y cancelado');
+var kept=api2.keepOnlyFlags([{match:'FLANK', store:'Sugar Hill', only:true}], [{match:'FLANK', co:'lc', store:'Sugar Hill'}]);
+ok(kept[0].only===true, 'al guardar reglas se conserva only de flank Sugar Hill');
+var before=JSON.parse(store2.precios_vendor_rules_v1);
+before.fixed=(before.fixed||[]).filter(function(f){ return f.match!=='GUAJILLO'; });
+before.closuresByCo=before.closuresByCo||{};
+before.closuresByCo.lm=[];
+store2.precios_vendor_rules_v1=JSON.stringify(before);
+api2.seedDefaults();
+var after=JSON.parse(store2.precios_vendor_rules_v1);
+ok(!after.fixed.some(function(f){ return f.match==='GUAJILLO'; }), 'una regla borrada no vuelve al cargar otra vez');
+ok(!(after.closuresByCo.lm||[]).length, 'un cierre borrado no vuelve al cargar otra vez');
 print('\nRESULTADO R2: '+pass+' ok, '+fail+' fallas');
 if(fail) throw new Error('R2 TESTS FALLARON');
