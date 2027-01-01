@@ -66,8 +66,8 @@ function runAndWait(file, doneRe) {
 (async function () {
   const syncOut = await runAndWait('test/safe_sync_test.js', /RESULTADO:/);
   if (!/RESULTADO: .* 0 fallas/.test(syncOut)) process.exit(1);
-  const plusOut = await runAndWait('test/plus_test.js', /RESULTADO PLUS:/);
-  if (!/RESULTADO PLUS: .* 0 fallas/.test(plusOut)) process.exit(1);
+  const plusOut = await runAndWait('test/plus_test.js', /RESULTADO R2:/);
+  if (!/RESULTADO PLUS: .* 0 fallas/.test(plusOut) || !/RESULTADO R2: .* 0 fallas/.test(plusOut)) process.exit(1);
 })().catch((e) => {
   console.error(e);
   process.exit(1);

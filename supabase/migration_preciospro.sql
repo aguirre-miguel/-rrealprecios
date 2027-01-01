@@ -1,3 +1,7 @@
+-- NO ejecutes este archivo si solo quieres crear las tablas de respaldo.
+-- Para eso usa supabase/round2_backup_tables.sql, que deja entrar la llave anon.
+-- Este archivo activa RLS y corta el acceso anon. Hazlo solo cuando Auth ya esté listo.
+--
 -- PreciosPro Atlanta — migración opcional de Supabase
 -- No cambia las columnas de app_state (id, data, updated_at).
 -- Las automatizaciones REST pueden seguir leyendo y escribiendo app_state
