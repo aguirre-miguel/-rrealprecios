@@ -732,6 +732,7 @@ body.dark .stg{background:#1e2a3b;border-color:#2d3d54}body.dark .stg-h,body.dar
       <button id="btnDeliveryList" class="btn btn-gray" onclick="openDeliveryList()" style="width:100%;margin-top:6px">🚚 Lista de entrega por tienda</button>
       <button id="btnCredits" class="btn btn-gray" onclick="openCredits()" style="width:100%;margin-top:6px">💳 Créditos</button>
       <button id="btnOos" class="btn btn-gray" onclick="openOutOfStock()" style="width:100%;margin-top:6px">⛔ Agotado en proveedor</button>
+      <button id="btnPackCo" class="btn btn-gray" onclick="openPackByVendor()" style="width:100%;margin-top:6px">📦 Empaque por proveedor</button>
     </div>
   </div>
 </div>
@@ -1719,7 +1720,9 @@ function pkSave(id){
   if(!qEl||!uEl)return;
   const q=parseFloat(qEl.value), u=(uEl.value||'').trim();
   const p=loadPack();
-  if(!(q>0)||!u){ delete p[id]; } else { p[id]={q:q,u:u}; }
+  const prev=p[id]||{};
+  if(!(q>0)||!u){ if(prev.byCo) p[id]={byCo:prev.byCo}; else delete p[id]; }
+  else { p[id]={q:q,u:u}; if(prev.byCo) p[id].byCo=prev.byCo; }
   savePack(p);
   _pkEditId=null;
   if(typeof _markPendingChanges==='function')_markPendingChanges();
@@ -2284,7 +2287,7 @@ function cloudGetCfg(){ if(_cloudCfg===undefined){ try{_cloudCfg=JSON.parse(loca
 function cloudOn(){ const c=cloudGetCfg(); return !!(c&&c.url&&c.key); }
 function _cloudHeaders(){ const c=cloudGetCfg(); let tok=c.key; try{ const s=sessionStorage.getItem('precios_sb_access'); if(s) tok=s; }catch(e){} return {'apikey':c.key,'Authorization':'Bearer '+tok,'Content-Type':'application/json'}; }
 function _cloudUrl(){ const c=cloudGetCfg(); return c.url.replace(/\/+$/,'')+'/rest/v1/app_state'; }
-function cloudCollect(){ const o={}; CLOUD_KEYS.forEach(k=>{const v=localStorage.getItem(k); if(v!=null)o[k]=v;}); return o; }
+function cloudCollect(){ const o={}; CLOUD_KEYS.forEach(k=>{const v=localStorage.getItem(k); if(v!=null)o[k]=v;}); try{ const extra=JSON.parse(localStorage.getItem('_cloudUnknown_v1')||'{}'); if(extra&&typeof extra==='object') Object.keys(extra).forEach(k=>{ if(o[k]==null&&extra[k]!=null)o[k]=extra[k]; }); }catch(e){} return o; }
 function _cloudSigNow(){ try{ const str=JSON.stringify(cloudCollect()); let s=5381; for(let i=0;i<str.length;i++){ s=((s<<5)+s+str.charCodeAt(i))|0; } return String(s); }catch(e){ return ''; } }
 function _cloudMarkSynced(){ try{ _cloudSig=_cloudSigNow(); localStorage.setItem('_cloudSig',_cloudSig); }catch(e){} }
 function _cloudStatus(t,c){ const el=document.getElementById('cloudStatus'); if(el){el.textContent=t; el.style.color=c||'#64748b';} }
@@ -2310,8 +2313,9 @@ function cloudDisconnect(){
 }
 /* ---- SAFE-SYNC: antes de guardar se baja la nube y se MEZCLA por producto (no se pisa todo el blob) ---- */
 const _SS_BASE_KEY='_cloudBase_v1', _SS_DEL_KEY='precios_deleted_v1';
-const _SS_MAP_TS={'precios_edits_v1':'updatedAt','precios_custom_v1':'updatedAt','precios_price_history_v1':'','precios_devices_v1':'last'};
-const _SS_INPLACE=['precios_edits_v1','precios_custom_v1','precios_price_history_v1','precios_devices_v1','precios_deleted_v1'];
+const _SS_MAP_TS={'precios_edits_v1':'updatedAt','precios_custom_v1':'updatedAt','precios_price_history_v1':'','precios_devices_v1':'last','precios_orders_ledger_v1':'updatedAt','precios_oos_v1':'updatedAt','precios_credits_v1':'updatedAt'};
+const _SS_ARR_KEYS=['precios_custom_v1','precios_orders_ledger_v1','precios_oos_v1','precios_credits_v1'];
+const _SS_INPLACE=['precios_edits_v1','precios_custom_v1','precios_price_history_v1','precios_devices_v1','precios_deleted_v1','precios_orders_ledger_v1','precios_oos_v1','precios_credits_v1'];
 let _cloudAgain=false, _ssMemSig=null;
 function _ssStable(v){ if(v===null||typeof v!=='object')return JSON.stringify(v===undefined?null:v); if(Array.isArray(v))return '['+v.map(_ssStable).join(',')+']'; return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+_ssStable(v[k])).join(',')+'}'; }
 function _ssHash(str){ str=String(str); let s=5381; for(let i=0;i<str.length;i++){ s=((s<<5)+s+str.charCodeAt(i))|0; } return String(s); }
@@ -2353,7 +2357,7 @@ function cloudMergeData(local,remote,base,dirty){
     if(lv==null) mv=rv; else if(rv==null) mv=lv; else if(lv===rv) mv=rv;
     else if(k===_SS_DEL_KEY&&del){ mv=JSON.stringify(del); }
     else if(k in _SS_MAP_TS){
-      const isArr=(k==='precios_custom_v1');
+      const isArr=(_SS_ARR_KEYS.indexOf(k)>=0);
       let L=_ssParse(lv,isArr?[]:{}), R=_ssParse(rv,isArr?[]:{});
       const ok=isArr?(Array.isArray(L)&&Array.isArray(R)):(L&&R&&typeof L==='object'&&typeof R==='object'&&!Array.isArray(L)&&!Array.isArray(R));
       if(ok){
@@ -2387,6 +2391,10 @@ function cloudMergeData(local,remote,base,dirty){
       if(p&&typeof p==='object'){ items={}; if(Array.isArray(p)) p.forEach(x=>{ if(x&&x.id)items[x.id]=_ssSig(x); }); else Object.keys(p).forEach(id=>{ items[id]=_ssSig(p[id]); }); nb[k].items=items; }
     }
   });
+  /* llaves que esta versión no conoce: se conservan, no se tiran */
+  const known={}; CLOUD_KEYS.forEach(k=>{ known[k]=1; });
+  [remote, local].forEach(src=>{ Object.keys(src||{}).forEach(k=>{ if(known[k]||out[k]!=null||src[k]==null)return; out[k]=src[k]; }); });
+  try{ const unk={}; Object.keys(out).forEach(k=>{ if(!known[k]) unk[k]=out[k]; }); localStorage.setItem('_cloudUnknown_v1', JSON.stringify(unk)); }catch(e){}
   return {data:out, base:nb};
 }
 /* guardado: marca updatedAt + dispositivo SOLO en los productos que cambiaron en esta pestaña */

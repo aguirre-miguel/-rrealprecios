@@ -91,10 +91,32 @@ ok(api2.parsePackFromName('CENTER PULL TOWEL WHITE 6/600').q===3600, '6/600 sigu
 api2.seedDefaults();
 var seeded=JSON.parse(store2.precios_vendor_rules_v1);
 ok(seeded.mins.aa===500 && seeded.mins.lc===700 && seeded.mins.lm===750 && seeded.mins.bm===0, 'mínimos por defecto AA 500, LC 700, Legendary 750, Buckhead sin mínimo');
-ok(days.lc.join(',')==='1,3,5,6', 'La Cosecha queda lunes, miércoles, viernes y sábado');
+ok(!Object.prototype.hasOwnProperty.call(days,'lc') || days.lc.length===0, 'un día ya guardado, aunque esté vacío, no se reemplaza');
+delete days.aa;
+api2.seedDefaults();
+ok(days.aa && days.aa.join(',')==='1,2,3,4,5,6', 'si falta el día de All American, se carga lunes a sábado');
 ok(days.bm.indexOf(6)<0 && days.aa.indexOf(0)<0, 'Buckhead no entrega sábado y nadie entrega domingo');
 var pack=JSON.parse(store2.precios_pack_v1);
 ok(pack.ITM012.byCo.aa.q===20 && pack.ITM012.byCo.lc.q===10, 'camarón AA 20 lb y los demás 10 lb');
 ok(api2.vendorClosed('lm','2027-01-01')!=='', 'Legendary cerrado el 1 de enero');
+store2.precios_vendor_rules_v1=JSON.stringify({v:1, mins:{aa:400}, fixed:[{match:'CUSTOM RULE', co:'lc'}]});
+store2.precios_deliverydays_v1=JSON.stringify({lc:[2]});
+days.lc=[2];
+api2.seedDefaults();
+var migrated=JSON.parse(store2.precios_vendor_rules_v1);
+ok(migrated.mins.aa===400, 'no pisa un mínimo que ya existía');
+ok(migrated.fixed.some(function(f){ return f.match==='CUSTOM RULE'; }), 'conserva una regla fija que ya existía');
+ok(days.lc.join(',')==='2', 'no pisa un día de entrega ya guardado');
+ok(api2.ruleFor({d:'TOMATILLO FRSCO'}, '11. Lawrenceville')==null, 'tomatillo fresco no va por la regla de pelado');
+ok(api2.ruleFor({d:'TOMATILLO PELADO'}, '1. Midtown') && api2.ruleFor({d:'TOMATILLO PELADO'}, '1. Midtown').co==='greenside', 'tomatillo pelado sí va a Greenside');
+var flank=api2.ruleFor({d:'BEEF FLANK STEAK CH'}, '5. Sugar Hill');
+ok(flank && flank.only && flank.co==='lc', 'flank de Sugar Hill es solo La Cosecha');
+store2.precios_orders_ledger_v1=JSON.stringify([
+  {id:'a', productId:'ITM003', status:'pedido'},
+  {id:'b', productId:'ITM003', status:'conflicto'},
+  {id:'c', productId:'ITM003', status:'cancelado', deleted:true}
+]);
+var live=api2.liveLedger();
+ok(live.length===1 && live[0].id==='a', 'pedidos y entregas ignoran conflicto y cancelado');
 print('\nRESULTADO R2: '+pass+' ok, '+fail+' fallas');
 if(fail) throw new Error('R2 TESTS FALLARON');

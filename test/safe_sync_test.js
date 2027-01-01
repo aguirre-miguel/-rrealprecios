@@ -201,6 +201,24 @@ async function twoDevices(){
     ok(ph.ITM001.length>=30, 'se conservan más de 24 entradas de historial ('+ph.ITM001.length+')');
   });
 
+  await scenario('9. Una llave desconocida de la nube no se borra al guardar', async function(){
+    var d = await twoDevices(), A=d[0];
+    SERVER.row.data.clave_futura_v1='conservar';
+    A.item('ITM014').lc=49; A.save(); tick(); await A.push(true);
+    ok(SERVER.row.data.clave_futura_v1==='conservar', 'la llave desconocida sigue en la nube');
+  });
+
+  await scenario('10. Pedidos de dos dispositivos se unen por id', async function(){
+    var d = await twoDevices(), A=d[0], B=d[1];
+    A.ls.precios_orders_ledger_v1=JSON.stringify([{id:'L1', productId:'ITM001', store:'Midtown', updatedAt:'2026-11-18T15:00:01.000Z', status:'pedido'}]);
+    tick(); await A.push(true); tick();
+    B.ls.precios_orders_ledger_v1=JSON.stringify([{id:'L2', productId:'ITM014', store:'Duluth', updatedAt:'2026-11-18T15:00:02.000Z', status:'pedido'}]);
+    tick(); await B.push(true);
+    var led=JSON.parse(cloudKey('precios_orders_ledger_v1')||'[]');
+    var ids=led.map(function(x){return x.id;});
+    ok(ids.indexOf('L1')>=0 && ids.indexOf('L2')>=0, 'quedan los pedidos de los dos dispositivos');
+  });
+
   print('\nRESULTADO: '+pass+' ok, '+fail+' fallas');
   if(fail){ print('Fallas: '+failures.join(' | ')); throw new Error('TESTS FALLARON'); }
 })().catch(function(e){ print('ERROR: '+e); throw e; });

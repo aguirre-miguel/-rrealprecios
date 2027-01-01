@@ -263,7 +263,7 @@
       localStorage.setItem(SNAP_KEY, day);
       jset('_ppLocalSnap', {day:day, product_count:payload.product_count, history_count:payload.history_count});
       if(cloudOn()){
-        await cloudRest('/rest/v1/app_snapshots',{method:'POST',headers:{'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify([payload])});
+        await cloudRest('/rest/v1/app_snapshots',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify([payload])});
       }
     }catch(e){}
   }
