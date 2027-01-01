@@ -249,11 +249,27 @@
     var headers=Object.assign({'apikey':cfg.key,'Authorization':'Bearer '+(sessionStorage.getItem('precios_sb_access')||cfg.key),'Content-Type':'application/json'}, opts.headers||{});
     return fetch(cfg.url.replace(/\/+$/,'')+path, Object.assign({}, opts, {headers:headers}));
   }
-  async function pushHistoryEvent(id, entry){
+  var _histBatch=[], _histTimer=null;
+  function pushHistoryEvent(id, entry){
     try{
       if(!cloudOn()) return;
-      await cloudRest('/rest/v1/price_history_events',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify([{market:MARKET, product_id:id, recorded_at:entry.date, prices:entry}])});
+      var prev=null;
+      try{ var h=loadPriceHistory(); var list=(h&&h[id])||[]; if(list.length>=2) prev=list[list.length-2]; }catch(e){}
+      if(prev){
+        var same=true;
+        Object.keys(entry).forEach(function(k){ if(k!=='date' && String(prev[k])!==String(entry[k])) same=false; });
+        if(same) return;
+      }
+      _histBatch.push({market:MARKET, product_id:id, recorded_at:entry.date, prices:entry});
+      if(_histTimer) return;
+      _histTimer=setTimeout(flushHistoryBatch, 4000);
     }catch(e){}
+  }
+  async function flushHistoryBatch(){
+    _histTimer=null;
+    var batch=_histBatch.splice(0, _histBatch.length);
+    if(!batch.length) return;
+    try{ await cloudRest('/rest/v1/price_history_events',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(batch)}); }catch(e){}
   }
   async function dailySnapshot(){
     try{

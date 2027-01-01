@@ -16,22 +16,31 @@ function fnSrc(name){
 var APP = ['coKeys','coPick','normalizeCompanies','_editEntry','saveCustomProducts','loadCustomProducts','normalizeProteinUnits'].map(fnSrc).join('\n')+'\n'+region();
 
 /* ---------- servidor falso (PostgREST) ---------- */
-var SERVER = { row:null, calls:[], beforeWrite:null, patchStatus:200 };
-function resp(status, body){ return { ok: status>=200&&status<300, status: status, json: function(){ return Promise.resolve(body); } }; }
+var SERVER = { row:null, calls:[], urls:[], beforeWrite:null, patchStatus:200, omitRange:false };
+function resp(status, body, headers){ headers=headers||{}; return { ok: status>=200&&status<300, status: status, json: function(){ return Promise.resolve(body); }, headers:{ get:function(k){ return headers[String(k).toLowerCase()]||null; } } }; }
 function fakeFetch(url, opts){
-  opts = opts||{}; var m = (opts.method||'GET').toUpperCase(); SERVER.calls.push(m);
+  opts = opts||{}; var m = (opts.method||'GET').toUpperCase(); SERVER.calls.push(m); SERVER.urls.push(m+' '+url);
   var q = {}; (url.split('?')[1]||'').split('&').forEach(function(p){ var i=p.indexOf('='); if(i>0) q[p.slice(0,i)]=decodeURIComponent(p.slice(i+1)); });
   var clone = function(o){ return JSON.parse(JSON.stringify(o)); };
-  if(m==='GET'){ return Promise.resolve(resp(200, SERVER.row?[clone(SERVER.row)]:[])); }
+  if(m==='GET'){
+    if(!SERVER.row) return Promise.resolve(resp(200, []));
+    var row=clone(SERVER.row);
+    if(row.updated_at) row.updated_at=String(row.updated_at).replace('Z','+00:00');
+    if((q.select||'')==='updated_at') return Promise.resolve(resp(200, [{updated_at:row.updated_at}]));
+    return Promise.resolve(resp(200, [row]));
+  }
   if(SERVER.beforeWrite){ var f=SERVER.beforeWrite; SERVER.beforeWrite=null; f(); }
   if(m==='PATCH'){
     if(SERVER.patchStatus!==200) return Promise.resolve(resp(SERVER.patchStatus, {message:'no'}));
     var b = JSON.parse(opts.body), cond = q.updated_at||'';
-    var match = SERVER.row && (cond==='is.null' ? !SERVER.row.updated_at : cond==='eq.'+SERVER.row.updated_at);
-    if(!match) return Promise.resolve(resp(200, []));
-    SERVER.row.data=b.data; SERVER.row.updated_at=b.updated_at; return Promise.resolve(resp(200,[{id:'main'}]));
+    var remoteStamp=SERVER.row&&SERVER.row.updated_at?String(SERVER.row.updated_at).replace('Z','+00:00'):'';
+    var match = SERVER.row && (cond==='is.null' ? !SERVER.row.updated_at : (cond.indexOf('eq.')===0 && Date.parse(cond.slice(3))===Date.parse(remoteStamp)));
+    if(!match) return Promise.resolve(resp(200, null, {'content-range':'*/0'}));
+    if(SERVER.omitRange) return Promise.resolve(resp(200, null));
+    SERVER.row.data=b.data; SERVER.row.updated_at=b.updated_at;
+    return Promise.resolve(resp(200, null, {'content-range':'*/1'}));
   }
-  if(m==='POST'){ var arr=JSON.parse(opts.body); SERVER.row={id:'main',data:arr[0].data,updated_at:arr[0].updated_at}; return Promise.resolve(resp(201,null)); }
+  if(m==='POST'){ var arr=JSON.parse(opts.body); SERVER.row={id:'main',data:arr[0].data,updated_at:arr[0].updated_at}; if(SERVER.omitRange) return Promise.resolve(resp(201,null)); return Promise.resolve(resp(201,null,{'content-range':'*/1'})); }
   return Promise.resolve(resp(400,null));
 }
 function cloudEdits(){ return JSON.parse(SERVER.row.data.precios_edits_v1||'{}'); }
@@ -82,7 +91,8 @@ function makeDevice(name, devId, store){
 /* ---------- mini framework ---------- */
 var pass=0, fail=0, failures=[];
 function ok(cond, msg){ if(cond){ pass++; print('  ok   - '+msg); } else { fail++; failures.push(msg); print('  FAIL - '+msg); } }
-async function scenario(title, fn){ print('\n# '+title); SERVER.row=null; SERVER.calls=[]; SERVER.beforeWrite=null; SERVER.patchStatus=200; try{ await fn(); }catch(e){ fail++; failures.push(title+': '+e); print('  FAIL - excepción: '+e+'\n'+(e.stack||'')); } }
+async function scenario(title, fn){ print('\n# '+title); SERVER.row=null; SERVER.calls=[]; SERVER.urls=[]; SERVER.beforeWrite=null; SERVER.patchStatus=200; SERVER.omitRange=false; try{ await fn(); }catch(e){ fail++; failures.push(title+': '+e); print('  FAIL - excepción: '+e+'\n'+(e.stack||'')); } }
+function dataGets(){ return SERVER.urls.filter(function(u){ return u.indexOf('GET ')===0 && u.indexOf('select=data')>=0; }).length; }
 
 async function twoDevices(){
   var A = makeDevice('Mac','dMAC'), B = makeDevice('AGUIRRE','dAGU');
@@ -204,8 +214,57 @@ async function twoDevices(){
   await scenario('9. Una llave desconocida de la nube no se borra al guardar', async function(){
     var d = await twoDevices(), A=d[0];
     SERVER.row.data.clave_futura_v1='conservar';
+    SERVER.row.updated_at='2026-11-18T16:00:00.000Z';
     A.item('ITM014').lc=49; A.save(); tick(); await A.push(true);
     ok(SERVER.row.data.clave_futura_v1==='conservar', 'la llave desconocida sigue en la nube');
+  });
+
+  await scenario('11. Tras escribir, la marca +00:00 de Postgres no vuelve a bajar la fila', async function(){
+    var d = await twoDevices(), A=d[0];
+    ok(String(A.ls._cloudSeenRemote||'').indexOf('Z')>=0 || String(SERVER.row.updated_at).indexOf('Z')>=0, 'el cliente guardó una marca propia');
+    var before=dataGets();
+    tick(); await A.pull(false);
+    ok(dataGets()===before, 'un pull sin cambios no baja data aunque Postgres devuelva +00:00');
+    ok(A.ls._cloudDirty!=='1', 'el dispositivo sigue limpio');
+  });
+
+  await scenario('12. Si la marca no cambió, el guardado local no baja la fila', async function(){
+    var d = await twoDevices(), A=d[0];
+    var before=dataGets();
+    A.item('ITM014').lc=48; A.save(); tick(); await A.push(true);
+    ok(cloudEdits().ITM014.lc===48, 'el cambio local quedó en la nube');
+    ok(dataGets()===before, 'el PATCH condicional no bajó data');
+  });
+
+  await scenario('13. Sin Content-Range la escritura no se da por buena', async function(){
+    var d = await twoDevices(), A=d[0];
+    SERVER.omitRange=true;
+    A.item('ITM014').lc=47; A.save(); tick();
+    var seen=A.ls._cloudSeenRemote, sig=A.ls._cloudSig;
+    var okPush=await A.push(true);
+    ok(okPush===false, 'la sincronización queda sin confirmar');
+    ok(cloudEdits().ITM014.lc!==47, 'sin confirmación no se da la escritura por hecha');
+    ok(A.ls._cloudSeenRemote===seen && A.ls._cloudSig===sig, 'no se marca limpio ni se avanza la marca vista');
+  });
+
+  await scenario('14. Borrar una llave local no la borra de la nube', async function(){
+    var d = await twoDevices(), A=d[0];
+    A.ls.precios_bitacora_v1=JSON.stringify([{id:'B1', note:'pedido'}]);
+    tick(); await A.push(true); tick();
+    ok(cloudKey('precios_bitacora_v1') && cloudKey('precios_bitacora_v1').indexOf('B1')>=0, 'la bitácora quedó en la nube');
+    delete A.ls.precios_bitacora_v1;
+    A.item('ITM014').lc=46; A.save(); tick(); await A.push(true);
+    ok(cloudKey('precios_bitacora_v1') && cloudKey('precios_bitacora_v1').indexOf('B1')>=0, 'la bitácora sigue en la nube después del borrado local');
+    ok(cloudEdits().ITM014.lc===46, 'el cambio local sí se guardó');
+  });
+
+  await scenario('15. Un navegador sin caché de llaves desconocidas no las borra', async function(){
+    var d = await twoDevices(), A=d[0];
+    SERVER.row.data.clave_futura_v1='conservar';
+    delete A.ls._cloudUnknown_v1;
+    A.item('ITM014').lc=45; A.save(); tick(); await A.push(true);
+    ok(SERVER.row.data.clave_futura_v1==='conservar', 'la llave desconocida sigue aunque este navegador no la tenía en caché');
+    ok(cloudEdits().ITM014.lc===45, 'el cambio local sí se guardó');
   });
 
   await scenario('10. Pedidos de dos dispositivos se unen por id', async function(){
