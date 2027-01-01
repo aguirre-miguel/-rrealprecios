@@ -72,3 +72,29 @@ ok(rep.stale.length>=1, 'marca precios viejos');
 
 print('\nRESULTADO PLUS: '+pass+' ok, '+fail+' fallas');
 if(fail) throw new Error('PLUS TESTS FALLARON');
+
+/* ronda 2 */
+var R2 = readFile('js/preciospro-ronda2.js');
+var w2 = { crypto: windowObj.crypto };
+var store2 = {};
+var ls2 = { getItem:function(k){ return (k in store2)?store2[k]:null; }, setItem:function(k,v){ store2[k]=String(v); }, removeItem:function(k){ delete store2[k]; } };
+var doc2 = { readyState:'complete', getElementById:function(){ return { value:'', onclick:null }; }, createElement:function(){ return { style:{}, appendChild:function(){} }; }, body:{ appendChild:function(){} }, addEventListener:function(){} };
+var fn2 = new Function('window','document','localStorage','sessionStorage','currentLang','data','coKeys','coDays','dispName','getLocation','showToast','loadCompanies','loadDeliveryDays','saveDeliveryDays','DELIVERY_DAYS', R2 + '\nreturn window._ppR2;');
+var days = {lc:[], aa:[], lm:[], bm:[]};
+var api2 = fn2(w2, doc2, ls2, ls2, 'es', [], function(){ return ['lc','aa','lm','bm']; }, function(k){ return days[k]||[]; }, function(s){ return s; }, function(){ return '5. Sugar Hill'; }, function(){}, function(){}, function(){}, function(){ store2.precios_deliverydays_v1=JSON.stringify(days); }, days);
+print('\n# ronda2');
+ok(api2.parsePackFromName('FRENCH FRIES STRAIGHT 3/8THS')==null, '3/8THS no se lee como empaque 24');
+ok(api2.parsePackFromName('TOWEL 12/4,000') && api2.parsePackFromName('TOWEL 12/4,000').q===48000, '12/4,000 cuenta 48000, no 48');
+ok(api2.parsePackFromName('FOIL SHEETS 9x10 3/4" 6/500 CT').q===3000, 'foil usa 6/500 CT y no 3/4');
+ok(api2.parsePackFromName('STEAM TABLE PAN 1/3 - DEEP - 100CT')==null || api2.parsePackFromName('STEAM TABLE PAN 1/3 - DEEP - 100CT').q!==3, '1/3 de steam pan no es empaque 3');
+ok(api2.parsePackFromName('CENTER PULL TOWEL WHITE 6/600').q===3600, '6/600 sigue dando 3600');
+api2.seedDefaults();
+var seeded=JSON.parse(store2.precios_vendor_rules_v1);
+ok(seeded.mins.aa===500 && seeded.mins.lc===700 && seeded.mins.lm===750 && seeded.mins.bm===0, 'mínimos por defecto AA 500, LC 700, Legendary 750, Buckhead sin mínimo');
+ok(days.lc.join(',')==='1,3,5,6', 'La Cosecha queda lunes, miércoles, viernes y sábado');
+ok(days.bm.indexOf(6)<0 && days.aa.indexOf(0)<0, 'Buckhead no entrega sábado y nadie entrega domingo');
+var pack=JSON.parse(store2.precios_pack_v1);
+ok(pack.ITM012.byCo.aa.q===20 && pack.ITM012.byCo.lc.q===10, 'camarón AA 20 lb y los demás 10 lb');
+ok(api2.vendorClosed('lm','2027-01-01')!=='', 'Legendary cerrado el 1 de enero');
+print('\nRESULTADO R2: '+pass+' ok, '+fail+' fallas');
+if(fail) throw new Error('R2 TESTS FALLARON');
