@@ -2282,7 +2282,7 @@ function transferGuide(){
 // ===== SINCRONIZACIÓN EN LA NUBE (Supabase) =====
 const CLOUD_KEYS=['precios_edits_v1','precios_custom_v1','precios_companies_v1','precios_stores_v1','precios_deliverydays_v1','precios_bitacora_v1','precios_transfers_v1','precios_favorites_v1','precios_freq_v1','precios_price_history_v1','precios_par_v1','precios_parbudget_v1','precios_budgetlog_v1','precios_waste_v1','precios_recetas_v1','precios_recetas_seed_ver','precios_recetas_map_v1','precios_recetas_map_ver','precios_pack_v1','precios_pack_ver','monthly_budget','priceAlertThreshold','_dupIgnore','precios_blocked_cos','precios_pdf_cos','precios_co_contacts','precios_devices_v1','precios_chef_contacts','precios_alias_v1','precios_sendlog_v1','precios_az','precios_sender_v1','precios_deleted_v1','precios_pw_hash_v1','precios_vendor_rules_v1','precios_closures_v1','precios_price_review_v1','precios_hist_meta_v1','precios_orders_ledger_v1','precios_oos_v1','precios_credits_v1'];
 const CLOUD_CFG_KEY='preciospro_cloud_cfg';
-let _cloudCfg=undefined,_cloudPushT=null,_cloudApplying=false,_cloudLastRemote=0,_cloudBusy=false,_cloudPollStarted=false,_cloudSig=(function(){try{return localStorage.getItem('_cloudSig')||'';}catch(e){return '';}})();
+let _cloudCfg=undefined,_cloudPushT=null,_cloudApplying=false,_cloudLastRemote=0,_cloudBusy=false,_cloudPollStarted=false,_cloudLastOk=true,_cloudWriteStamp='',_cloudSig=(function(){try{return localStorage.getItem('_cloudSig')||'';}catch(e){return '';}})();
 function cloudGetCfg(){ if(_cloudCfg===undefined){ try{_cloudCfg=JSON.parse(localStorage.getItem(CLOUD_CFG_KEY)||'null');}catch(e){_cloudCfg=null;} } return _cloudCfg; }
 function cloudOn(){ const c=cloudGetCfg(); return !!(c&&c.url&&c.key); }
 function _cloudHeaders(){ const c=cloudGetCfg(); let tok=c.key; try{ const s=sessionStorage.getItem('precios_sb_access'); if(s) tok=s; }catch(e){} return {'apikey':c.key,'Authorization':'Bearer '+tok,'Content-Type':'application/json'}; }
@@ -2468,6 +2468,12 @@ function _cloudEgressAdd(n){
     if(el) el.textContent='Descarga de hoy: '+(rec.bytes/1048576).toFixed(2)+' MB';
   }catch(e){}
 }
+function _cloudStampSame(a,b){
+  if(!a||!b) return false;
+  const ta=Date.parse(a), tb=Date.parse(b);
+  if(!isNaN(ta)&&!isNaN(tb)) return ta===tb;
+  return String(a)===String(b);
+}
 function _cloudRangeCount(r){
   try{
     const h=r&&r.headers&&r.headers.get&&r.headers.get('content-range');
@@ -2479,21 +2485,32 @@ function _cloudRangeCount(r){
 }
 async function _cloudWrite(obj,prevStamp,upsert){
   const stamp=new Date().toISOString();
+  _cloudWriteStamp=stamp;
   if(!upsert){
     const q='?id=eq.main&updated_at='+(prevStamp?('eq.'+encodeURIComponent(prevStamp)):'is.null');
     const r=await fetch(_cloudUrl()+q,{method:'PATCH',headers:Object.assign({'Prefer':'return=minimal, count=exact'},_cloudHeaders()),body:JSON.stringify({data:obj,updated_at:stamp})});
     if(!r.ok){ _cloudDbgSet('↑ patch HTTP '+r.status+' — no se pisa la nube'); throw new Error('HTTP '+r.status); }
     const n=_cloudRangeCount(r);
     if(n===0) return null;
-    if(n==null){
-      let rows=null; try{ rows=await r.json(); }catch(e){ rows=null; }
-      if(Array.isArray(rows)) return rows.length?stamp:null;
-    }
+    if(n==null) return 'unconfirmed';
     return stamp;
   }
-  const r=await fetch(_cloudUrl()+'?on_conflict=id',{method:'POST',headers:Object.assign({'Prefer':'resolution=merge-duplicates,return=minimal'},_cloudHeaders()),body:JSON.stringify([{id:'main',data:obj,updated_at:stamp}])});
+  const r=await fetch(_cloudUrl()+'?on_conflict=id',{method:'POST',headers:Object.assign({'Prefer':'resolution=merge-duplicates,return=minimal, count=exact'},_cloudHeaders()),body:JSON.stringify([{id:'main',data:obj,updated_at:stamp}])});
   if(!r.ok)throw new Error('HTTP '+r.status);
+  const n=_cloudRangeCount(r);
+  if(n==null) return 'unconfirmed';
+  if(n===0) return null;
   return stamp;
+}
+async function _cloudConfirmWrite(prevStamp){
+  const again=await fetch(_cloudUrl()+'?id=eq.main&select=updated_at',{headers:_cloudHeaders()});
+  if(!again.ok) throw new Error('HTTP '+again.status);
+  const againRows=await again.json();
+  _cloudEgressAdd(JSON.stringify(againRows||[]).length);
+  const nowStamp=String((againRows&&againRows[0]&&againRows[0].updated_at)||'');
+  if(_cloudStampSame(nowStamp, _cloudWriteStamp)) return _cloudWriteStamp;
+  if(!nowStamp || _cloudStampSame(nowStamp, prevStamp)) throw new Error('unconfirmed');
+  return null;
 }
 async function _cloudSync(o){
   o=o||{};
@@ -2512,8 +2529,18 @@ async function _cloudSync(o){
       _cloudEgressAdd(JSON.stringify(heads||[]).length);
       const remoteStamp=String((heads&&heads[0]&&heads[0].updated_at)||'');
       const rowExists=!!(heads&&heads.length);
-      if(rowExists && remoteStamp && remoteStamp===seen && !dirty){ res={stamp:remoteStamp}; break; }
+      if(rowExists && remoteStamp && _cloudStampSame(remoteStamp, seen) && !dirty){ res={stamp:remoteStamp}; break; }
       if(!rowExists && seen && local.precios_edits_v1){ throw new Error('cloud-empty'); }
+      if(rowExists && dirty && seen && _cloudStampSame(remoteStamp, seen)){
+        let stamp=await _cloudWrite(local, remoteStamp, false);
+        if(stamp==='unconfirmed') stamp=await _cloudConfirmWrite(remoteStamp);
+        if(!stamp){ _cloudDbgSet('↑ otro dispositivo guardó en medio, reintento '+(attempt+1)); continue; }
+        _cloudDbgSet('↑ push ok (sin bajar la fila)');
+        try{ localStorage.setItem('_cloudLocalTs',String(Date.now())); }catch(e){}
+        try{ const kept=cloudMergeData(local, local, _ssLoadBase(), false); _ssSaveBase(kept.base); }catch(e){}
+        res={stamp:stamp};
+        break;
+      }
       let rows=[];
       if(rowExists){
         const r=await fetch(_cloudUrl()+'?id=eq.main&select=data,updated_at',{headers:_cloudHeaders()});
@@ -2525,12 +2552,13 @@ async function _cloudSync(o){
       const remote=hasRow?rows[0].data:{};
       _cloudDbgSet('↓ pull ok remote='+remoteStamp.slice(11,19)+' seen='+seen.slice(11,19)+' dirty='+(dirty?'1':'0'));
       if(!hasRow && seen && local.precios_edits_v1){ throw new Error('cloud-empty'); }
-      if(hasRow&&remoteStamp===seen&&!dirty){ res={stamp:remoteStamp}; break; }
+      if(hasRow&&_cloudStampSame(remoteStamp, seen)&&!dirty){ res={stamp:remoteStamp}; break; }
       const m=cloudMergeData(local,remote,_ssLoadBase(),dirty);
       const needPush=!hasRow||CLOUD_KEYS.some(k=>m.data[k]!=null&&m.data[k]!==remote[k]);
       let stamp=remoteStamp;
       if(needPush){
         stamp=await _cloudWrite(m.data,remoteStamp,!hasRow);
+        if(stamp==='unconfirmed') stamp=await _cloudConfirmWrite(remoteStamp);
         if(!stamp){ _cloudDbgSet('↑ otro dispositivo guardó en medio, reintento '+(attempt+1)); continue; }
         _cloudDbgSet('↑ push ok (mezclado)');
         try{ localStorage.setItem('_cloudLocalTs',String(Date.now())); }catch(e){}
@@ -2553,9 +2581,11 @@ async function _cloudSync(o){
     if(!skipped){ _cloudMarkSynced(); try{ localStorage.setItem('_cloudDirty','0'); }catch(e){} } else { _cloudAgain=true; }
     _cloudStatus(es?'✓ Sincronizado':'✓ Synced','#16a085');
     _cloudApplyLocal(changed,!!o.initial);
-  }catch(e){ _cloudStatus(es?'⚠️ No se pudo sincronizar con la nube':'⚠️ Could not sync with cloud','#dc2626'); _cloudDbgSet('⇅ sync ERROR '+((e&&e.message)||e)); }
+    _cloudLastOk=true;
+  }catch(e){ _cloudLastOk=false; _cloudStatus(es?'⚠️ No se pudo sincronizar con la nube':'⚠️ Could not sync with cloud','#dc2626'); _cloudDbgSet('⇅ sync ERROR '+((e&&e.message)||e)); }
   _cloudBusy=false;
   if(_cloudAgain){ _cloudAgain=false; setTimeout(function(){ _cloudSync({silent:true}); },300); }
+  return _cloudLastOk;
 }
 async function cloudPush(silent){ return _cloudSync({silent:!!silent}); }
 function cloudSchedulePush(){ if(!cloudOn()||_cloudApplying)return; clearTimeout(_cloudPushT); _cloudPushT=setTimeout(function(){cloudPush();},1200); }
@@ -2577,7 +2607,7 @@ async function _cloudRemoteChanged(){
     const rows=await r.json();
     const st=String((rows&&rows[0]&&rows[0].updated_at)||'');
     if(!st)return false;
-    return st!==(localStorage.getItem('_cloudSeenRemote')||'');
+    return !_cloudStampSame(st, localStorage.getItem('_cloudSeenRemote')||'');
   }catch(e){ return false; }
 }
 let _cloudPollTimer=null, _cloudPollWait=300000, _cloudPollFails=0;
@@ -2587,8 +2617,10 @@ function _cloudPollTick(){
   (async function(){
     try{
       if(!cloudOn()||_cloudApplying) return;
-      if(_cloudSigNow()!==_cloudSig) await cloudPush(true);
-      else if(!document.getElementById('_cloudBanner')) await cloudPull(false);
+      let ok=true;
+      if(_cloudSigNow()!==_cloudSig) ok=await cloudPush(true);
+      else if(!document.getElementById('_cloudBanner')) ok=await cloudPull(false);
+      if(ok===false) throw new Error('sync');
       _cloudPollFails=0; _cloudPollWait=300000;
     }catch(e){
       _cloudPollFails++;
@@ -8455,8 +8487,13 @@ document.addEventListener('DOMContentLoaded', function(){
       }
       var name=null; try{ name=localStorage.getItem('precios_device_name'); }catch(e){}
       var prev=all[id]||{};
+      if(document.hidden) return;
+      var day=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'});
+      var beatKey='_devBeatDay_'+id;
+      try{ if(localStorage.getItem(beatKey)===day && prev.last) return; }catch(e){}
       all[id]={name:(name||prev.name||devGuessName()),first:(prev.first||Date.now()),last:Date.now()};
       devSave(all);
+      try{ localStorage.setItem(beatKey, day); }catch(e){}
     }catch(e){}
   };
   function devAgo(ts){
@@ -8537,6 +8574,11 @@ document.addEventListener('DOMContentLoaded', function(){
           try{
             if(typeof cloudOn!=='function'||!cloudOn()){ showToast(es?'⚠️ Este dispositivo no está conectado a la nube':'⚠️ This device is not connected to the cloud'); return; }
             showToast(es?'⏳ Trayendo datos…':'⏳ Pulling data…');
+            var head=await fetch(_cloudUrl()+'?id=eq.main&select=updated_at',{headers:_cloudHeaders()});
+            if(!head.ok)throw new Error('HTTP '+head.status);
+            var heads=await head.json();
+            var remoteStamp=String((heads&&heads[0]&&heads[0].updated_at)||'');
+            if(remoteStamp && _cloudStampSame(remoteStamp, localStorage.getItem('_cloudSeenRemote')||'')){ showToast(es?'La nube no cambió':'Cloud has not changed'); return; }
             var r=await fetch(_cloudUrl()+'?id=eq.main&select=data,updated_at',{headers:_cloudHeaders()});
             if(!r.ok)throw new Error('HTTP '+r.status);
             var rows=await r.json();
