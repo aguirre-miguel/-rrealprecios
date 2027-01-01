@@ -247,6 +247,26 @@ async function twoDevices(){
     ok(A.ls._cloudSeenRemote===seen && A.ls._cloudSig===sig, 'no se marca limpio ni se avanza la marca vista');
   });
 
+  await scenario('14. Borrar una llave local no la borra de la nube', async function(){
+    var d = await twoDevices(), A=d[0];
+    A.ls.precios_bitacora_v1=JSON.stringify([{id:'B1', note:'pedido'}]);
+    tick(); await A.push(true); tick();
+    ok(cloudKey('precios_bitacora_v1') && cloudKey('precios_bitacora_v1').indexOf('B1')>=0, 'la bitácora quedó en la nube');
+    delete A.ls.precios_bitacora_v1;
+    A.item('ITM014').lc=46; A.save(); tick(); await A.push(true);
+    ok(cloudKey('precios_bitacora_v1') && cloudKey('precios_bitacora_v1').indexOf('B1')>=0, 'la bitácora sigue en la nube después del borrado local');
+    ok(cloudEdits().ITM014.lc===46, 'el cambio local sí se guardó');
+  });
+
+  await scenario('15. Un navegador sin caché de llaves desconocidas no las borra', async function(){
+    var d = await twoDevices(), A=d[0];
+    SERVER.row.data.clave_futura_v1='conservar';
+    delete A.ls._cloudUnknown_v1;
+    A.item('ITM014').lc=45; A.save(); tick(); await A.push(true);
+    ok(SERVER.row.data.clave_futura_v1==='conservar', 'la llave desconocida sigue aunque este navegador no la tenía en caché');
+    ok(cloudEdits().ITM014.lc===45, 'el cambio local sí se guardó');
+  });
+
   await scenario('10. Pedidos de dos dispositivos se unen por id', async function(){
     var d = await twoDevices(), A=d[0], B=d[1];
     A.ls.precios_orders_ledger_v1=JSON.stringify([{id:'L1', productId:'ITM001', store:'Midtown', updatedAt:'2026-11-18T15:00:01.000Z', status:'pedido'}]);
